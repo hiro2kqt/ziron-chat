@@ -31,6 +31,11 @@ function loadSyncState() {
   }
 }
 
+/** Last UTC date whose today_jobs rows were materialized (null if never) */
+export function getLastSyncedDate() {
+  return loadSyncState().lastSyncedDate || null;
+}
+
 function saveSyncState(state) {
   try {
     fs.writeFileSync(SYNC_STATE_PATH, JSON.stringify(state, null, 2), { mode: 0o600 });

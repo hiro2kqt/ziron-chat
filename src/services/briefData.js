@@ -85,7 +85,7 @@ export function extractDates(text, receivedStr) {
 
 /**
  * Pick emails relevant to the target day.
- * @param {Array<{date: Date, category: string, subject: string, summary: string, receivedStr: string}>} emails
+ * @param {Array<{date: Date, category: string, subject: string, summary: string, receivedStr: string, deadline?: string}>} emails
  * @param {string} targetDate - YYYY-MM-DD (local)
  * @param {Date} now
  * @param {{aheadDays?: number}} [opts]
@@ -96,7 +96,11 @@ export function selectEmails(emails, targetDate, now, { aheadDays = 3 } = {}) {
   const picked = [];
   for (const e of emails) {
     if (!BRIEF_CATEGORIES.includes(e.category)) continue;
-    const dates = extractDates(`${e.subject}\n${e.summary}`, e.receivedStr);
+    // Dates in the text plus the classifier's deadline (local YYYY-MM-DD[THH:MM])
+    const dates = [...new Set([
+      ...extractDates(`${e.subject}\n${e.summary}`, e.receivedStr),
+      ...(e.deadline ? [String(e.deadline).slice(0, 10)] : []),
+    ])].sort();
     const ageH = (now - new Date(e.date)) / 3600000;
     let reason = null;
     if (dates.includes(targetDate)) reason = 'due';

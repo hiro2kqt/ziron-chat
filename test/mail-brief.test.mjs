@@ -59,3 +59,14 @@ test('notification escapes Markdown and builds buttons', () => {
   assert.match(formatEmailNotification(emails), /lsf-ASL-26\\_1/);
   assert.deepEqual(buildEmailKeyboard(emails).inline_keyboard[0].map(b => b.callback_data), ['!act:mail:7', '!act:mremind:7']);
 });
+
+test('brief: a mail from October with a 23 November deadline is due/upcoming then', () => {
+  const eduroam = {
+    subject: 'eduroam-WLAN: Neu-Einrichtung nötig / eduroam Wi-Fi: re-configuration required',
+    summary: 'Reconfigure eduroam via geteduroam.', category: 'deadline',
+    receivedStr: '2026-10-16', date: '2026-10-16T09:14:21Z', deadline: '2026-11-23',
+  };
+  assert.equal(selectEmails([eduroam], '2026-11-23', new Date('2026-11-23T06:00:00Z'))[0]?.reason, 'due');
+  assert.equal(selectEmails([eduroam], '2026-11-21', new Date('2026-11-21T06:00:00Z'))[0]?.reason, 'upcoming');
+  assert.equal(selectEmails([eduroam], '2026-11-24', new Date('2026-11-24T06:00:00Z')).length, 0);
+});

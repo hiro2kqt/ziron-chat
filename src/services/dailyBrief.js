@@ -18,7 +18,7 @@ import path from 'node:path';
 import os from 'node:os';
 import Email from '../db/models/Email.js';
 import { getTodayJobs, getMasterJobs } from '../scheduler/db.js';
-import { occurrencesForDate } from '../scheduler/sync.js';
+import { occurrencesForDate, getLastSyncedDate } from '../scheduler/sync.js';
 import { complete } from '../providers/openrouter.js';
 import { getForcedChatId } from '../config/index.js';
 import { formatLocal, localDateStr } from '../utils/time.js';
@@ -27,7 +27,7 @@ import logger from '../utils/logger.js';
 
 const STATE_PATH = path.join(os.homedir(), '.ziron', 'brief-state.json');
 const EMAIL_LOOKBACK_DAYS = 21;
-const MAX_EMAILS = 60;      // fetched from DB before selection
+const MAX_EMAILS = 100;     // fetched from DB before selection
 const MAX_SELECTED = 12;    // sent to the LLM after selection
 const CATCH_UP_HOURS = 3;
 
@@ -85,11 +85,15 @@ export function fetchSchedule(dateStr, todayStr) {
     }
   }
 
-  // Future days: recurring/date-specific masters are not materialized yet.
-  // Same occurrence math as the midnight sync (DST + midnight carry).
-  if (dateStr !== todayStr) {
+  // UTC days the midnight sync has not materialized yet (tomorrow, or today
+  // between local midnight and 00:00 UTC): take recurring/date-specific
+  // masters directly. Same occurrence math as the sync (DST + midnight carry).
+  const synced = getLastSyncedDate();
+  const unsynced = utcDays.filter(d => !synced || d > synced);
+  if (unsynced.length) {
     for (const job of masters.values()) {
-      for (const d of utcDays) {
+      if (!job.enabled) continue;
+      for (const d of unsynced) {
         for (const { trigger: t, time } of occurrencesForDate(job, d)) {
           push(d, time, {
             name: job.name,
@@ -105,17 +109,25 @@ export function fetchSchedule(dateStr, todayStr) {
   return items.sort((a, b) => a.time.localeCompare(b.time));
 }
 
-/** Important study/work/admin emails from the lookback window */
-export async function fetchEmails() {
+/**
+ * Important study/work/admin emails from the lookback window, plus older ones
+ * whose deadline is still ahead (e.g. a mail from October about a 23 November
+ * deadline: it must show up in the briefs around that date).
+ */
+export async function fetchEmails(todayStr = localDateStr()) {
   const since = new Date(Date.now() - EMAIL_LOOKBACK_DAYS * 86400000);
-  const docs = await Email.find({ important: true, date: { $gte: since }, category: { $in: BRIEF_CATEGORIES } })
-    .sort({ date: -1 }).limit(MAX_EMAILS).lean();
+  const docs = await Email.find({
+    important: true,
+    category: { $in: BRIEF_CATEGORIES },
+    $or: [{ date: { $gte: since } }, { deadline: { $gte: todayStr } }],
+  }).sort({ date: -1 }).limit(MAX_EMAILS).lean();
   return docs.map(d => ({
     date: d.date,
     receivedStr: localDateStr(new Date(d.date)),
     category: d.category,
     subject: d.subject,
     summary: d.summary || d.snippet?.slice(0, 200) || '',
+    deadline: d.deadline || null,
   }));
 }
 
@@ -144,7 +156,7 @@ export async function buildBrief(kind, config) {
   const todayStr = localDateStr();
   const targetDate = kind === 'morning' ? todayStr : addDays(todayStr, 1);
   const schedule = selectSchedule(fetchSchedule(targetDate, todayStr));
-  const emails = selectEmails(await fetchEmails(), targetDate, new Date()).slice(0, MAX_SELECTED);
+  const emails = selectEmails(await fetchEmails(todayStr), targetDate, new Date()).slice(0, MAX_SELECTED);
 
   const header = `${kind === 'morning' ? '☀️ *Hôm nay' : '🌙 *Ngày mai'} (${weekdayVi(targetDate)}, ${targetDate.slice(8, 10)}/${targetDate.slice(5, 7)})*`;
   // Nothing selected: no LLM call needed

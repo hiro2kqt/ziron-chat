@@ -63,7 +63,8 @@ export function createClient(botToken, apiRoot = '') {
           '/newsession - Start a new conversation\n' +
           '/model - Show current AI model\n' +
           '/tasks - List all scheduled tasks\n' +
-          '/task_today - List today\'s tasks\n\n' +
+          '/task_today - List today\'s tasks\n' +
+          '/brief [today|tomorrow] - Study/work/admin brief\n\n' +
           'Just send me any text message!'
         );
       });

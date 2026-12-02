@@ -38,7 +38,7 @@ import { getWeatherTools } from './tools/weather.js';
 import { getWeather, formatWeather } from './tools/providers/weather/index.js';
 import { getEmailTools } from './tools/email.js';
 import { checkNewEmails, formatEmailNotification, buildEmailKeyboard, queryEmails, formatQueryResults } from './tools/providers/email/index.js';
-import { connectMongo } from './db/mongo.js';
+import { connectMongoWithRetry, isMongoConnected } from './db/mongo.js';
 import { startIdleWatcher } from './tools/providers/email/watcher.js';
 import logger from './utils/logger.js';
 
@@ -62,6 +62,7 @@ let gatewayState = {
   sessionMapPath: null,
   messageCounters: new Map(), // sessionId -> message count
   emailPollInterval: null, // Email polling interval ID
+  mongoReady: null, // Promise resolved once MongoDB is connected (startup retry)
   sendMessageCallback: null, // Telegram sendMessage function for email notifications
 };
 
@@ -471,6 +472,12 @@ function startEmailPolling(sendMessage) {
     || (emailConfig.pollIntervalHours ? emailConfig.pollIntervalHours * 60 : 15);
   const intervalMs = intervalMinutes * 60 * 1000;
 
+  if (!isMongoConnected() && gatewayState.mongoReady) {
+    logger.warn('[Email Monitor] Waiting for MongoDB before starting email monitor');
+    gatewayState.mongoReady.then(() => startEmailPolling(sendMessage));
+    return;
+  }
+
   logger.info(`[Email Monitor] Starting email monitor (IDLE push + poll every ${intervalMinutes} min)`);
 
   // Serialize checks: IDLE events and the interval may fire together, and two
@@ -633,18 +640,15 @@ export async function initializeGateway() {
   // Create ZironClient
   gatewayState.client = createClient(provider);
 
-  // Initialize MongoDB if email is enabled
+  // Initialize MongoDB if email is enabled. Never give up on a refused
+  // connection: after a reboot the bot can start before mongod (2026-11-26),
+  // and disabling email then left it off until the next restart.
   if (config.tools?.email?.enabled) {
     const mongoUri = config.database?.mongoUri;
     if (mongoUri) {
-      try {
-        await connectMongo(mongoUri);
+      gatewayState.mongoReady = connectMongoWithRetry(mongoUri).then(() => {
         logger.success('[Email Monitor] MongoDB connected for email state tracking');
-      } catch (err) {
-        logger.error('[Email Monitor] MongoDB connection failed:', err.message);
-        logger.warn('[Email Monitor] Email monitoring will be disabled');
-        config.tools.email.enabled = false;
-      }
+      });
     } else {
       logger.warn('[Email Monitor] No MongoDB URI configured, email monitoring disabled');
       config.tools.email.enabled = false;
@@ -866,6 +870,10 @@ export async function handleMessage(params) {
           return 'Email IMAP configuration incomplete';
         }
 
+        if (!isMongoConnected()) {
+          return 'Email database (MongoDB) is not connected right now; the bot keeps retrying in the background. Email monitoring IS enabled — tell the user mail lookup is temporarily unavailable, not that it is turned off.';
+        }
+
         const importantEmails = await checkNewEmails(
           emailConfig.imap,
           'INBOX',
@@ -882,6 +890,10 @@ export async function handleMessage(params) {
 
         if (!emailConfig?.enabled) {
           return 'Email monitoring is not enabled in config. No emails are stored.';
+        }
+
+        if (!isMongoConnected()) {
+          return 'Email database (MongoDB) is not connected right now; the bot keeps retrying in the background. Email monitoring IS enabled — tell the user mail lookup is temporarily unavailable, not that it is turned off.';
         }
 
         try {

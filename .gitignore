@@ -34,3 +34,5 @@ config.json
 tool-test
 test-weather-sync.js
 .claude
+# Project docs and audits: local only
+docs/

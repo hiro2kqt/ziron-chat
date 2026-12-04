@@ -310,7 +310,7 @@ export class OpenRouterProviderAdapter {
    * @returns {Promise<Object>} LLMResponse
    */
   async chat(params) {
-    const { system, messages, tools, max_tokens, reasoning } = params;
+    const { system, messages, tools, max_tokens, reasoning, tool_choice } = params;
 
     // Convert Anthropic-style messages to OpenAI format
     const convertedMessages = this.convertMessagesToOpenAI(messages);
@@ -334,6 +334,7 @@ export class OpenRouterProviderAdapter {
     // Convert and add tools if provided (OpenRouter uses OpenAI format)
     if (tools && tools.length > 0) {
       payload.tools = this.convertToolsToOpenAI(tools);
+      if (tool_choice) payload.tool_choice = tool_choice;
     }
 
     // Log LLM interaction deeply if asked

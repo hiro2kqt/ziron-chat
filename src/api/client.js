@@ -178,11 +178,17 @@ export class ZironClient {
       // Step 2: Build API messages from history
       const messages = await buildApiMessages(sessionId);
 
-      // Step 3: Call LLM
+      // Step 3: Call LLM. On the last allowed round tools are switched off,
+      // so a model stuck retrying a tool still answers (and can say what
+      // failed) instead of the user getting a bare error
+      const lastRound = loopCount === MAX_TOOL_LOOPS;
       const response = await this.provider.chat({
-        system: systemPrompt,
+        system: lastRound
+          ? `${systemPrompt}\n\n[Tool-call limit reached for this turn: no more tools. Reply to the user now with what was done and what failed.]`
+          : systemPrompt,
         messages,
         tools,
+        ...(lastRound ? { tool_choice: 'none' } : {}),
         max_tokens: 8192,
       });
 

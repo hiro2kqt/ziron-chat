@@ -407,59 +407,84 @@ export function calculateSpecificDates({ dates, timezone }) {
   // Current local time
   const localNow = new Date(nowUTC.getTime() + tzOffset * 60 * 60 * 1000);
   
-  const resultDates = [];
-  
-  for (const expr of dates) {
-    const d = expr.toLowerCase().trim();
-    
-    let targetLocal = new Date(localNow);
-    
-    // Check "ngày mai"
-    if (d === 'ngày mai' || d === 'tomorrow') {
-      targetLocal.setUTCDate(targetLocal.getUTCDate() + 1);
+  const MONTHS = {
+    jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
+    may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7,
+    sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10,
+    dec: 11, december: 11,
+  };
+
+  const addDays = (n) => {
+    const t = new Date(localNow);
+    t.setUTCDate(t.getUTCDate() + n);
+    return t;
+  };
+  // Day + month without a year: this year, or next year if already past
+  const dayMonth = (day, month) => {
+    const t = new Date(Date.UTC(localNow.getUTCFullYear(), month, day));
+    if (t.getTime() < localNow.getTime() - 86400000) t.setUTCFullYear(t.getUTCFullYear() + 1);
+    return t;
+  };
+
+  /** @returns {Date|null} local calendar date of one expression */
+  function parseOne(d) {
+    let m;
+    if (/^(today|hôm nay|hom nay|now|in 0 days?)$/.test(d)) return addDays(0);
+    if (/^(tomorrow|ngày mai|ngay mai|mai)$/.test(d)) return addDays(1);
+    if (/^(day after tomorrow|ngày kia|ngày mốt|ngay kia|ngay mot)$/.test(d)) return addDays(2);
+    // "in 3 days", "3 days from now", "3 days later", "3 ngày nữa", "sau 3 ngày", "+3 days", weeks too
+    if ((m = d.match(/^(?:in\s+|sau\s+|\+)?(\d+)\s*(days?|ngày|weeks?|tuần)(?:\s+(?:from now|later|nữa|tới|sau))?$/))) {
+      const n = parseInt(m[1], 10);
+      return addDays(/week|tuần/.test(m[2]) ? n * 7 : n);
     }
-    // Check "X ngày nữa"
-    else if (d.match(/(\d+)\s*ngày nữa/)) {
-      const days = parseInt(d.match(/(\d+)\s*ngày nữa/)[1], 10);
-      targetLocal.setUTCDate(targetLocal.getUTCDate() + days);
+    // ISO "2026-12-07"
+    if ((m = d.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) {
+      return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
     }
-    // Check "ngày DD/MM/YYYY" or "DD/MM/YYYY"
-    else if (d.match(/(?:ngày\s+)?(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/)) {
-      const match = d.match(/(?:ngày\s+)?(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-      const day = parseInt(match[1], 10);
-      const month = parseInt(match[2], 10) - 1;
-      const year = parseInt(match[3], 10);
-      targetLocal = new Date(Date.UTC(year, month, day));
+    // "ngày 7/12/2026", "7/12/2026", "7-12-2026"
+    if ((m = d.match(/^(?:ngày\s+)?(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/))) {
+      return new Date(Date.UTC(+m[3], +m[2] - 1, +m[1]));
     }
-    // Check "ngày DD/MM" or "DD/MM"
-    else if (d.match(/(?:ngày\s+)?(\d{1,2})[\/\-](\d{1,2})/)) {
-      const match = d.match(/(?:ngày\s+)?(\d{1,2})[\/\-](\d{1,2})/);
-      const day = parseInt(match[1], 10);
-      const month = parseInt(match[2], 10) - 1;
-      
-      targetLocal.setUTCMonth(month, day);
-      
-      // If the calculated date is in the past (more than 1 day ago), assume next year
-      if (targetLocal.getTime() < localNow.getTime() - 86400000) {
-        targetLocal.setUTCFullYear(targetLocal.getUTCFullYear() + 1);
-      }
-    } else {
-      throw new Error(`Unsupported date expression: ${d}`);
+    // "ngày 7/12", "7/12" (day/month)
+    if ((m = d.match(/^(?:ngày\s+)?(\d{1,2})[\/\-.](\d{1,2})$/))) {
+      return dayMonth(+m[1], +m[2] - 1);
     }
-    
-    // We treat the calculated targetLocal date string as our UTC date string for specificDates 
-    // because specific_dates are compared against UTC date.
-    // Wait, the dates should be in UTC for specificDates. If it's "tomorrow" local time, 
-    // we want the date string of that local time, but wait...
-    // Actually, sync compares job.specific_dates against `getTodayDateStr()` which returns UTC date.
-    // So specificDates must be the UTC date on which the job should run.
-    // If a user in GMT+7 wants it on 26/4, that means when it's 26/4 in UTC? No, the user wants it to run when their local time is 26/4.
-    // But currently the system syncs daily at UTC midnight. So `dateStr` is UTC.
-    // But oneshot jobs and time calculations use UTC time for scheduling.
-    // Let's just output the targetLocal date string as formatted date, which works since specific_dates is compared directly.
-    resultDates.push(formatDate(targetLocal));
+    // "ngày 7 tháng 12"
+    if ((m = d.match(/^(?:ngày\s+)?(\d{1,2})\s+tháng\s+(\d{1,2})(?:\s+năm\s+(\d{4}))?$/))) {
+      return m[3] ? new Date(Date.UTC(+m[3], +m[2] - 1, +m[1])) : dayMonth(+m[1], +m[2] - 1);
+    }
+    // "December 7", "Dec 7th, 2026"
+    if ((m = d.match(/^([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?$/)) && m[1] in MONTHS) {
+      return m[3] ? new Date(Date.UTC(+m[3], MONTHS[m[1]], +m[2])) : dayMonth(+m[2], MONTHS[m[1]]);
+    }
+    // "7 December", "7th Dec 2026"
+    if ((m = d.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)\.?(?:,?\s+(\d{4}))?$/)) && m[2] in MONTHS) {
+      return m[3] ? new Date(Date.UTC(+m[3], MONTHS[m[2]], +m[1])) : dayMonth(+m[1], MONTHS[m[2]]);
+    }
+    return null;
   }
-  
+
+  // specific_dates hold the user's local calendar date of each occurrence
+  const resultDates = [];
+  const unsupported = [];
+  for (const expr of dates) {
+    const t = parseOne(String(expr).toLowerCase().trim().replace(/\s+/g, ' '));
+    if (t) resultDates.push(formatDate(t));
+    else unsupported.push(expr);
+  }
+
+  // One clear error naming the accepted forms, so the model fixes the call
+  // in one retry instead of guessing formats until the tool-loop limit
+  if (unsupported.length) {
+    throw new Error(
+      `Unsupported date expression(s): ${unsupported.map(e => JSON.stringify(e)).join(', ')}. `
+      + 'Accepted: "today", "tomorrow", "in N days", "N days from now", "in N weeks", '
+      + '"YYYY-MM-DD", "DD/MM", "DD/MM/YYYY", "December 7", "7 December" '
+      + '(or Vietnamese: "hôm nay", "ngày mai", "N ngày nữa", "ngày 7/12"). '
+      + `Today is ${formatDate(localNow)}.`
+    );
+  }
+
   return { dates: [...new Set(resultDates)].sort() };
 }
 
@@ -625,7 +650,7 @@ export function getSchedulerTools() {
           dates: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Description of each date. Examples: ["April 26", "April 27"], ["tomorrow", "in 2 days"], ["in 10 days"]',
+            description: 'Description of each date. Examples: ["today", "in 3 days", "in 6 days"], ["April 26", "27/4"], ["2026-12-07"], ["ngày mai", "3 ngày nữa"]',
           },
           timezone: {
             type: 'string',

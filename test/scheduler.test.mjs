@@ -65,3 +65,40 @@ test('future-dated one-shots survive and are found by ref_id', () => {
   assert.equal(db.getPendingJobsByRefId('mail-1').length, 1);
   assert.equal(db.deletePendingJobsByRefId('mail-1'), 1);
 });
+
+test('a repeat of the same schedule deletes the previous unanswered reminder first', async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const now = new Date().toISOString().slice(11, 19);
+  const log = [];
+  let nextId = 100;
+  const send = async (chatId) => { const id = nextId++; log.push(`send:${id}`); return { message_id: id, chat: { id: chatId } }; };
+  const deleteMessage = async (chatId, id) => { log.push(`del:${id}`); };
+  const fire = () => {
+    db.insertTodayJob({ name: 'meds', chat_id: '7', fire_at: now, message: 'take meds', date: today, source: 'oneshot' });
+    return checkAndFire(send, { deleteMessage });
+  };
+
+  await fire();
+  await fire();
+  assert.deepEqual(log, ['send:100', 'del:100', 'send:101']);
+
+  // Answered (button tapped) -> untracked, so the next fire keeps it
+  db.forgetSentMessage('7', 101);
+  await fire();
+  assert.deepEqual(log.slice(3), ['send:102']);
+
+  // A different schedule in the same chat is untouched
+  db.insertTodayJob({ name: 'smoke', chat_id: '7', fire_at: now, message: 'check', date: today, source: 'oneshot' });
+  await checkAndFire(send, { deleteMessage });
+  assert.deepEqual(log.slice(4), ['send:103']);
+});
+
+test('series key: master job id first, so schedules sharing a ref_id stay separate', () => {
+  const a = { chat_id: '7', job_id: 'jan', ref_id: 'shared', name: 'seminar-check-jan' };
+  const b = { chat_id: '7', job_id: 'feb', ref_id: 'shared', name: 'seminar-check-feb' };
+  const snoozeOfA = { chat_id: '7', job_id: 'jan', ref_id: 'shared', name: 'seminar-check-jan' };
+  assert.notEqual(db.seriesKeyOf(a), db.seriesKeyOf(b));
+  assert.equal(db.seriesKeyOf(a), db.seriesKeyOf(snoozeOfA));
+  // one-off interval jobs (no master) group by ref_id
+  assert.equal(db.seriesKeyOf({ chat_id: '7', ref_id: 'r', name: 'x' }), db.seriesKeyOf({ chat_id: '7', ref_id: 'r', name: 'x' }));
+});

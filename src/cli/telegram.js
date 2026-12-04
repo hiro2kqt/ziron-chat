@@ -7,7 +7,10 @@ import { initDailyBrief, buildBrief } from '../services/dailyBrief.js';
 import { utcTimeToLocal, formatLocal } from '../utils/time.js';
 import { shiftUtcTime } from '../scheduler/sync.js';
 import { loadConfig, getForcedChatId } from '../config/index.js';
-import { setReplyConfig, replyTo, typingTo, replyWithPlaceholder } from '../channels/telegram/reply.js';
+import {
+  setReplyConfig, replyTo, typingTo, replyWithPlaceholder,
+  splitMessage, takeLongAnswer, SHORTEN_PROMPT,
+} from '../channels/telegram/reply.js';
 import { createClient, validateBotToken } from '../channels/telegram/index.js';
 import { chat as openrouterChat } from '../providers/openrouter.js';
 import { chat as openaiChat } from '../providers/openai.js';
@@ -274,14 +277,14 @@ export async function connectCommand() {
       const target = forcedChatId ?? chatId;
       const opts = { parse_mode: 'Markdown', ...options };
       try {
-        await client.sendMessage(target, text, opts);
+        return await client.sendMessage(target, text, opts);
       } catch (err) {
         // Same fallback as chat replies: if Markdown can't be parsed, send the
         // text plain instead of losing the reminder / email notification
         if (opts.parse_mode && /can't parse entities/i.test(err.message || '')) {
           logger.warn('Markdown parse failed, sending plain text');
           const { parse_mode, ...plain } = opts;
-          await client.sendMessage(target, text, plain);
+          return await client.sendMessage(target, text, plain);
         } else {
           throw err;
         }
@@ -289,7 +292,9 @@ export async function connectCommand() {
     };
 
     try {
-      await initScheduler(sendMessage);
+      await initScheduler(sendMessage, {
+        deleteMessage: (chatId, messageId) => client.deleteMessage(chatId, messageId),
+      });
     } catch (err) {
       logger.error('Scheduler initialization failed:', err.message);
       logger.warn('Bot will continue without scheduler');
@@ -332,8 +337,40 @@ export async function connectCommand() {
     }
 
     // Register callback query handler for scheduler buttons
+    // Buttons of the "answer too long" notice
+    const handleLongAnswer = async (ctx) => {
+      const [, kind, id] = ctx.callbackQuery.data.split(':');
+      await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
+      if (kind === 'full') {
+        const text = takeLongAnswer(id);
+        if (!text) {
+          await ctx.answerCallbackQuery({ text: 'Bản đầy đủ đã hết hạn, hãy bấm "Gửi ngắn lại" hoặc hỏi lại.', show_alert: true });
+          return;
+        }
+        await ctx.answerCallbackQuery();
+        for (const part of splitMessage(text)) {
+          try { await replyTo(ctx, part, { parse_mode: 'Markdown' }); } catch { await replyTo(ctx, part); }
+        }
+        return;
+      }
+      await ctx.answerCallbackQuery({ text: '✂️ Đang rút gọn...' });
+      try {
+        await replyWithPlaceholder(ctx, () => handleMessage({
+          channelType: 'telegram',
+          channelId: ctx.chat.id,
+          userMessage: SHORTEN_PROMPT,
+        }));
+      } catch (err) {
+        logger.error('Gateway error (shorten):', err.message);
+      }
+    };
+
     client.bot.on('callback_query:data', async (ctx) => {
       try {
+        if (ctx.callbackQuery.data.startsWith('!long:')) {
+          await handleLongAnswer(ctx);
+          return;
+        }
         const handled = await handleInlineAction(ctx);
         if (handled) return;
 

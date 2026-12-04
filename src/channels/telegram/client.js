@@ -215,7 +215,16 @@ export function createClient(botToken, apiRoot = '') {
      */
     async sendMessage(chatId, text, options = {}) {
       logger.info(`[Telegram OUT] Sending to ${chatId}: Payload:`, JSON.stringify(options.reply_markup || {}, null, 2));
-      await bot.api.sendMessage(chatId, text, options);
+      return bot.api.sendMessage(chatId, text, options);
+    },
+
+    /**
+     * Delete a message the bot sent
+     * @param {number|string} chatId
+     * @param {number} messageId
+     */
+    async deleteMessage(chatId, messageId) {
+      return bot.api.deleteMessage(chatId, messageId);
     },
 
     /**

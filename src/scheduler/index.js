@@ -21,9 +21,12 @@ function getTodayDateStr() {
 /**
  * Initialize the scheduler system
  * @param {Function} sendMessage - Function to send Telegram messages
+ * @param {Object} [opts]
+ * @param {Function} [opts.deleteMessage] - (chatId, messageId) => Promise,
+ *   used to replace the previous reminder of the same schedule
  * @returns {Promise<void>}
  */
-export async function initScheduler(sendMessage) {
+export async function initScheduler(sendMessage, opts = {}) {
   if (schedulerInitialized) {
     logger.warn('[Scheduler] Already initialized');
     return;
@@ -42,7 +45,7 @@ export async function initScheduler(sendMessage) {
     scheduleNextDaySync();
 
     // Start polling for jobs to fire
-    startPoller(sendMessage);
+    startPoller(sendMessage, opts);
 
     schedulerInitialized = true;
     logger.success('[Scheduler] Started successfully');

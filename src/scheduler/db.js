@@ -89,6 +89,17 @@ export function initDatabases() {
   // Existing rows were all created under a fixed "GMT+2" config -> 120.
   try { jobsDb.exec("ALTER TABLE jobs ADD COLUMN tz_offset_min INTEGER DEFAULT 120;"); } catch (e) {}
 
+  // Last reminder message sent per series (same schedule), so the next fire
+  // can delete it instead of piling up unanswered reminders in the chat
+  todayDb.exec(`
+    CREATE TABLE IF NOT EXISTS sent_messages (
+      series_key TEXT PRIMARY KEY,
+      chat_id TEXT NOT NULL,
+      message_id INTEGER NOT NULL,
+      sent_at TEXT NOT NULL
+    )
+  `);
+
   // Set secure file permissions
   try {
     fs.chmodSync(JOBS_DB_PATH, 0o600);
@@ -633,6 +644,62 @@ export function deleteJobsByRefId(refId) {
   logger.info(`[Scheduler] Deleted by ref_id ${refId}: ${jobsResult.changes} master, ${todayResult.changes} today`);
 
   return { jobsDeleted: jobsResult.changes, todayJobsDeleted: todayResult.changes };
+}
+
+/**
+ * Series a today job belongs to: every fire (and snooze copy) of the same
+ * schedule shares it. The master job id for recurring schedules (several
+ * schedules can share one ref_id), else ref_id (one-off intervals, mail
+ * deadline reminders), else the job name; scoped per chat.
+ * @param {Object} job - today job
+ * @returns {string}
+ */
+export function seriesKeyOf(job) {
+  const id = job.job_id ? `job:${job.job_id}`
+    : job.ref_id ? `ref:${job.ref_id}`
+    : `name:${job.name}`;
+  return `${job.chat_id}|${id}`;
+}
+
+/**
+ * Last message sent for a series
+ * @param {string} seriesKey
+ * @returns {{chat_id: string, message_id: number}|null}
+ */
+export function getLastSentMessage(seriesKey) {
+  if (!todayDb) throw new Error('Database not initialized');
+  return todayDb.prepare('SELECT chat_id, message_id FROM sent_messages WHERE series_key = ?').get(seriesKey) || null;
+}
+
+/**
+ * Remember the message just sent for a series (replaces the previous one).
+ * Rows older than 2 days are pruned: Telegram only lets bots delete
+ * messages younger than 48h anyway.
+ * @param {string} seriesKey
+ * @param {string|number} chatId
+ * @param {number} messageId
+ */
+export function setLastSentMessage(seriesKey, chatId, messageId) {
+  if (!todayDb) throw new Error('Database not initialized');
+  const now = new Date();
+  todayDb.prepare(`
+    INSERT INTO sent_messages (series_key, chat_id, message_id, sent_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(series_key) DO UPDATE SET chat_id = excluded.chat_id, message_id = excluded.message_id, sent_at = excluded.sent_at
+  `).run(seriesKey, String(chatId), messageId, now.toISOString());
+  todayDb.prepare('DELETE FROM sent_messages WHERE sent_at < ?')
+    .run(new Date(now.getTime() - 2 * 86400000).toISOString());
+}
+
+/**
+ * Stop tracking a message (the user answered it, so it stays in the chat)
+ * @param {string|number} chatId
+ * @param {number} messageId
+ * @returns {number} rows removed
+ */
+export function forgetSentMessage(chatId, messageId) {
+  if (!todayDb) throw new Error('Database not initialized');
+  return todayDb.prepare('DELETE FROM sent_messages WHERE chat_id = ? AND message_id = ?')
+    .run(String(chatId), messageId).changes;
 }
 
 /**

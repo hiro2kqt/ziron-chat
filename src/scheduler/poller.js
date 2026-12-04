@@ -4,7 +4,10 @@
  */
 
 import logger from '../utils/logger.js';
-import { getTodayJobs, claimJob, unclaimJob, deletePastTodayJobs } from './db.js';
+import {
+  getTodayJobs, claimJob, unclaimJob, deletePastTodayJobs,
+  seriesKeyOf, getLastSentMessage, setLastSentMessage,
+} from './db.js';
 import { getWeather, formatWeather } from '../tools/providers/weather/index.js';
 import { broadcastVoiceEvent } from '../channels/voice/server.js';
 import { synthesize } from '../services/voiceService.js';
@@ -35,11 +38,33 @@ let pollerInterval = null;
 let tickInFlight = false;
 
 /**
+ * Delete the previous unanswered reminder of the same series before a new
+ * one is sent, so a repeating reminder shows as one message, not a pile.
+ * Best effort: a message older than 48h or already gone just stays/is skipped.
+ * @param {Object} job
+ * @param {Function} [deleteMessage] - (chatId, messageId) => Promise
+ */
+async function deletePreviousReminder(job, deleteMessage) {
+  if (!deleteMessage) return;
+  const prev = getLastSentMessage(seriesKeyOf(job));
+  if (!prev) return;
+  try {
+    await deleteMessage(prev.chat_id, prev.message_id);
+    logger.debug(`[Scheduler] Deleted previous reminder ${prev.message_id} of ${job.name}`);
+  } catch (err) {
+    logger.debug(`[Scheduler] Could not delete previous reminder ${prev.message_id}:`, err.message);
+  }
+}
+
+/**
  * Start the polling loop
- * @param {Function} sendMessage - Function to send Telegram messages
+ * @param {Function} sendMessage - Function to send Telegram messages; should
+ *   resolve to the sent Telegram message ({ message_id, chat })
+ * @param {Object} [opts]
+ * @param {Function} [opts.deleteMessage] - (chatId, messageId) => Promise
  * @returns {void}
  */
-export function startPoller(sendMessage) {
+export function startPoller(sendMessage, opts = {}) {
   if (pollerInterval) {
     logger.warn('[Scheduler] Poller already running');
     return;
@@ -54,7 +79,7 @@ export function startPoller(sendMessage) {
     if (tickInFlight) return;
     tickInFlight = true;
     try {
-      await checkAndFire(sendMessage);
+      await checkAndFire(sendMessage, opts);
     } catch (err) {
       logger.error('[Scheduler] Poller error:', err.message);
     } finally {
@@ -66,9 +91,11 @@ export function startPoller(sendMessage) {
 /**
  * Check for due jobs and fire them
  * @param {Function} sendMessage - Function to send Telegram messages
+ * @param {Object} [opts]
+ * @param {Function} [opts.deleteMessage] - (chatId, messageId) => Promise
  * @returns {Promise<void>}
  */
-export async function checkAndFire(sendMessage) {
+export async function checkAndFire(sendMessage, { deleteMessage } = {}) {
   // Get current UTC time and date
   const now = new Date();
   
@@ -174,10 +201,16 @@ export async function checkAndFire(sendMessage) {
         ? { inline_keyboard: processedButtons }
         : undefined;
 
+      // Same schedule fired again: remove the previous unanswered reminder first
+      await deletePreviousReminder(job, deleteMessage);
+
       // Send message
-      await sendMessage(job.chat_id, job.message, {
+      const sent = await sendMessage(job.chat_id, job.message, {
         reply_markup: replyMarkup,
       });
+      if (sent?.message_id) {
+        setLastSentMessage(seriesKeyOf(job), sent.chat?.id ?? job.chat_id, sent.message_id);
+      }
 
       // Additive push to any connected voice dashboard — Telegram delivery above is unaffected
       pushVoiceReminder(job.message).catch(() => {});

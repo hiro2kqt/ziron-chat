@@ -11,6 +11,7 @@ import {
   getPendingJobsByRefId,
   deletePendingJobsByRefId,
   insertTodayJob,
+  forgetSentMessage,
 } from '../../scheduler/db.js';
 import { utcTimeToLocal, formatLocal } from '../../utils/time.js';
 import { loadConfig } from '../../config/index.js';
@@ -170,6 +171,9 @@ const ACTION_REGISTRY = {
 
     // Create new oneshot job
     insertTodayJob({
+      // Keeps the snooze in the same schedule: it replaces that schedule's
+      // previous reminder and goes away if the schedule is deleted
+      job_id: originalJob.job_id,
       name: originalJob.name,
       chat_id: originalJob.chat_id,
       fire_at: fireAt,
@@ -236,6 +240,13 @@ export async function handleInlineAction(ctx) {
             // Remove inline buttons from the original message (reminders);
             // email notifications keep theirs
             if (!out.keepButtons) {
+              // Answered reminder stays in the chat as a record: the next
+              // fire of its schedule must not delete it
+              if (msgId) {
+                try { forgetSentMessage(ctx.chat.id, msgId); } catch (err) {
+                  logger.debug('[Telegram Actions] Could not untrack reminder:', err.message);
+                }
+              }
               try {
                 await ctx.editMessageReplyMarkup({ inline_keyboard: [] });
               } catch (err) {
